@@ -1,5 +1,9 @@
 # DataForge AI
 
+> **Live demo:** [dataforge-ai-0yun.onrender.com](https://dataforge-ai-0yun.onrender.com) · **Repository:** [OlehDatsyk/dataforge-ai-analytics-platform](https://github.com/OlehDatsyk/dataforge-ai-analytics-platform)
+>
+> Hosted on Render's free plan, so the first visit after a quiet spell can take up to a minute while the service wakes up.
+
 **An AI-powered data analytics platform for exploring datasets, discovering insights, detecting anomalies, generating visualisations, and creating intelligent reports.**
 
 ![Status: pre-release](https://img.shields.io/badge/status-pre--release%200.9.0-8B5CF6)
