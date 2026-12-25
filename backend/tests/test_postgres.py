@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import pytest
 
@@ -24,6 +25,17 @@ pytestmark = pytest.mark.postgres
 BACKEND = Path(__file__).resolve().parents[1]
 
 
+def _with_database(uri: str, database: str) -> str:
+    """Return `uri` pointing at another database.
+
+    pgserver connects over TCP on Windows but over a Unix socket on Linux and macOS, where the URI
+    looks like ``postgresql://postgres:@/postgres?host=/tmp/dir``. Only the path is replaced, so the
+    socket directory in the query string survives (string-splitting on "/" used to cut it off).
+    """
+    parts = urlsplit(uri)
+    return urlunsplit(parts._replace(path="/" + database))
+
+
 @pytest.fixture(scope="module")
 def pg_uri():
     directory = tempfile.mkdtemp(prefix="df-pg-")
@@ -32,7 +44,7 @@ def pg_uri():
     with psycopg.connect(uri, autocommit=True) as con:
         con.execute("CREATE DATABASE dataforge_test")
         con.execute("CREATE DATABASE source_data")
-    with psycopg.connect(uri.rsplit("/", 1)[0] + "/source_data", autocommit=True) as con:
+    with psycopg.connect(_with_database(uri, "source_data"), autocommit=True) as con:
         con.execute("CREATE TABLE sales (id int, region text, amount numeric, sold_at date)")
         con.execute("INSERT INTO sales VALUES (1, 'North', 10.5, '2024-01-01'), (2, 'South', 20.25, '2024-01-02')")
         con.execute('CREATE TABLE "odd name; DROP TABLE sales" (x int)')
@@ -42,7 +54,7 @@ def pg_uri():
 
 def _sub_env(uri: str) -> dict:
     env = dict(os.environ)
-    env["DATABASE_URL"] = uri.rsplit("/", 1)[0] + "/dataforge_test"
+    env["DATABASE_URL"] = _with_database(uri, "dataforge_test")
     env["DATA_DIR"] = tempfile.mkdtemp(prefix="df-pg-data-")
     return env
 
@@ -102,9 +114,12 @@ def test_migration_matches_models(pg_uri):
 
 
 def _config(uri: str) -> dict:
-    from urllib.parse import urlsplit
-
     parts = urlsplit(uri)
+    if not parts.hostname:
+        # The importer only accepts TCP hosts that it can resolve and vet (SSRF protection), so a
+        # Unix-socket server cannot stand in for a remote database here.
+        socket_dir = parse_qs(parts.query).get("host", ["?"])[0]
+        pytest.skip(f"PostgreSQL is only reachable over a Unix socket ({socket_dir}); the importer needs TCP")
     return {"host": parts.hostname, "port": parts.port, "database": "source_data", "username": parts.username, "sslmode": "disable"}
 
 
