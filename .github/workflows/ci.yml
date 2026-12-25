@@ -22,7 +22,10 @@ jobs:
         working-directory: backend
       - run: python -m pytest
         working-directory: backend
-      - run: python -m pip_audit -r requirements.txt
+      # Pillow 13.0.0 (a transitive dependency) is flagged by GHSA-rr9w-vmjp-9cg9 / CVE-2026-137940:
+      # a crash in ImageMath integer division. No fixed release exists yet and this app never uses
+      # ImageMath. Remove this --ignore-vuln once Pillow publishes a fix; every other advisory still fails CI.
+      - run: python -m pip_audit -r requirements.txt --ignore-vuln CVE-2026-137940
         working-directory: backend
 
   frontend:
