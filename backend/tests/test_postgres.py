@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -25,43 +25,35 @@ pytestmark = pytest.mark.postgres
 BACKEND = Path(__file__).resolve().parents[1]
 
 
-def _with_database(uri: str, database: str) -> str:
-    """Return `uri` pointing at another database.
-
-    pgserver connects over TCP on Windows but over a Unix socket on Linux and macOS, where the URI
-    looks like ``postgresql://postgres:@/postgres?host=/tmp/dir``. Only the path is replaced, so the
-    socket directory in the query string survives (string-splitting on "/" used to cut it off).
-    """
-    parts = urlsplit(uri)
-    return urlunsplit(parts._replace(path="/" + database))
-
 
 @pytest.fixture(scope="module")
-def pg_uri():
+def pg_server():
     directory = tempfile.mkdtemp(prefix="df-pg-")
     server = pgserver.get_server(directory, cleanup_mode="stop")
     uri = server.get_uri()
     with psycopg.connect(uri, autocommit=True) as con:
         con.execute("CREATE DATABASE dataforge_test")
         con.execute("CREATE DATABASE source_data")
-    with psycopg.connect(_with_database(uri, "source_data"), autocommit=True) as con:
+    # Use get_uri(database=...) rather than editing the URI: on Linux and macOS pgserver connects through a
+    # Unix socket, and the socket directory lives in the URI's query string.
+    with psycopg.connect(server.get_uri(database="source_data"), autocommit=True) as con:
         con.execute("CREATE TABLE sales (id int, region text, amount numeric, sold_at date)")
         con.execute("INSERT INTO sales VALUES (1, 'North', 10.5, '2024-01-01'), (2, 'South', 20.25, '2024-01-02')")
         con.execute('CREATE TABLE "odd name; DROP TABLE sales" (x int)')
-    yield uri
+    yield server
     server.cleanup()
 
 
-def _sub_env(uri: str) -> dict:
+def _sub_env(server) -> dict:
     env = dict(os.environ)
-    env["DATABASE_URL"] = _with_database(uri, "dataforge_test")
+    env["DATABASE_URL"] = server.get_uri(database="dataforge_test")
     env["DATA_DIR"] = tempfile.mkdtemp(prefix="df-pg-data-")
     return env
 
 
-def test_migrations_and_application_flow_on_postgres(pg_uri):
+def test_migrations_and_application_flow_on_postgres(pg_server):
     """Run the migration, then a real end-to-end flow on PostgreSQL in a separate process."""
-    env = _sub_env(pg_uri)
+    env = _sub_env(pg_server)
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, env=env, check=True, capture_output=True, text=True)
     script = r"""
 import time
@@ -105,8 +97,8 @@ print("OK")
     assert downgrade.returncode == 0, downgrade.stderr[-2000:]
 
 
-def test_migration_matches_models(pg_uri):
-    env = _sub_env(pg_uri)
+def test_migration_matches_models(pg_server):
+    env = _sub_env(pg_server)
     subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, env=env, check=True, capture_output=True, text=True)
     check = subprocess.run([sys.executable, "-m", "alembic", "check"], cwd=BACKEND, env=env, capture_output=True, text=True)
     assert check.returncode == 0, check.stdout + check.stderr
@@ -123,11 +115,11 @@ def _config(uri: str) -> dict:
     return {"host": parts.hostname, "port": parts.port, "database": "source_data", "username": parts.username, "sslmode": "disable"}
 
 
-def test_postgres_connection_import_real_server(pg_uri, monkeypatch):
+def test_postgres_connection_import_real_server(pg_server, monkeypatch):
     from app.config import get_settings
     from app.services import connections
 
-    config = _config(pg_uri)
+    config = _config(pg_server.get_uri())
     with pytest.raises(connections.ConnectionFailure, match="internal"):
         connections.pg_test(config, {})
     monkeypatch.setattr(get_settings(), "allow_private_connections", True)
@@ -145,12 +137,12 @@ def test_postgres_connection_import_real_server(pg_uri, monkeypatch):
             con.execute("DELETE FROM sales")
 
 
-def test_postgres_failure_message_hides_details(pg_uri, monkeypatch):
+def test_postgres_failure_message_hides_details(pg_server, monkeypatch):
     from app.config import get_settings
     from app.services import connections
 
     monkeypatch.setattr(get_settings(), "allow_private_connections", True)
-    config = {**_config(pg_uri), "database": "missing_db_name"}
+    config = {**_config(pg_server.get_uri()), "database": "missing_db_name"}
     with pytest.raises(connections.ConnectionFailure) as caught:
         connections.pg_test(config, {})
     assert "missing_db_name" not in str(caught.value)
